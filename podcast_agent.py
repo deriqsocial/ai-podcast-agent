@@ -46,6 +46,7 @@ TOPIC_CONTEXT = "studio.context"
 TOPIC_RUNDOWN = "studio.rundown"
 TOPIC_DYNAMICS = "studio.dynamics"
 TOPIC_BRIEFING = "studio.briefing"
+TOPIC_CONTROL = "studio.control"
 
 TOPIC_TRANSCRIPT = "agent.transcript"
 TOPIC_USAGE = "agent.usage"
@@ -421,12 +422,21 @@ async def entrypoint(ctx: agents.JobContext):
     participant_roster: dict[str, str] = {}
     speaker_id_map: dict[str, str] = {}  # e.g. {"S1": "host-jane", "S2": "guest-bob"}
 
+    # ── Speaker ID remapping ──
+    # Speechmatics assigns persistent IDs (S7, S12, etc.) across sessions.
+    # We remap them sequentially (S1, S2, ...) for cleaner display.
+    speaker_remap: dict[str, str] = {}
+    next_speaker_num = 1
+
+    # ── Show paused flag ──
+    show_paused = False
+
     # ── STT with diarization + multi-speaker adapter ──
     logger.info("[BOOT] Creating Speechmatics STT with diarization")
     base_stt = speechmatics.STT(
         language="en",
         enable_diarization=True,
-        end_of_utterance_silence_trigger=0.3,
+        end_of_utterance_silence_trigger=0.6,
     )
 
     multi_speaker_stt = MultiSpeakerAdapter(
@@ -466,7 +476,7 @@ async def entrypoint(ctx: agents.JobContext):
     logger.info("[BOOT] Connecting to LiveKit room...")
     await ctx.connect()
     room = ctx.room
-    logger.info(f"[BOOT] Connected to room: {room.name} (sid={room.sid})")
+    logger.info(f"[BOOT] Connected to room: {room.name}")
 
     # Tracks the effective base instructions (upgraded after briefing to include episode info)
     current_base = BASE_INSTRUCTIONS
@@ -507,7 +517,7 @@ async def entrypoint(ctx: agents.JobContext):
     # ── Data message handler ──
     @room.on("data_received")
     def on_data_received(data: rtc.DataPacket):
-        nonlocal dynamics, rundown, active_segment_id, current_base, current_model_id
+        nonlocal dynamics, rundown, active_segment_id, current_base, current_model_id, show_paused
 
         topic = data.topic
         if not topic:
@@ -617,9 +627,25 @@ async def entrypoint(ctx: agents.JobContext):
             ), name="briefing_update_instructions")
             logger.info("[DATA:BRIEFING] ✓ Briefing packet applied")
 
+        elif topic == TOPIC_CONTROL:
+            action = payload.get("action")
+            if action == "pause":
+                show_paused = True
+                session.input.audio = None  # Detach audio → agent stops listening
+                logger.info("[CONTROL] Show PAUSED — audio detached")
+            elif action == "resume":
+                show_paused = False
+                session.input.audio = multi_audio  # Re-attach audio
+                logger.info("[CONTROL] Show RESUMED — audio re-attached")
+            elif action == "stop":
+                show_paused = True
+                session.input.audio = None
+                logger.info("[CONTROL] Show ENDED — audio detached, waiting for disconnect")
+
     # ── STT event forwarding (transcript with speaker labels) ──
     @session.on("user_input_transcribed")
     def on_user_transcript(event):
+        nonlocal next_speaker_num
         text = getattr(event, "text", "") or getattr(event, "transcript", "")
         is_final = getattr(event, "is_final", True)
         if not text or not is_final:
@@ -628,7 +654,22 @@ async def entrypoint(ctx: agents.JobContext):
         logger.debug(f"[STT] Raw transcript: {text[:120]}")
 
         # Parse speaker tag from MultiSpeakerAdapter output
-        speaker_id, clean_text = parse_speaker_text(text)
+        raw_speaker_id, clean_text = parse_speaker_text(text)
+
+        # Skip very short fragments (likely noise or echo)
+        if len(clean_text) < 2:
+            logger.debug(f"[STT] Skipping short fragment: '{clean_text}'")
+            return
+
+        # Remap speaker IDs sequentially (S7 → S1, S12 → S2, etc.)
+        speaker_id = None
+        if raw_speaker_id:
+            if raw_speaker_id not in speaker_remap:
+                remapped = f"S{next_speaker_num}"
+                speaker_remap[raw_speaker_id] = remapped
+                next_speaker_num += 1
+                logger.info(f"[STT] Remapped {raw_speaker_id} → {remapped}")
+            speaker_id = speaker_remap[raw_speaker_id]
 
         if speaker_id:
             # Map diarization ID to a display name

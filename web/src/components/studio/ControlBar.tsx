@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
+import { useRoomContext } from "@livekit/components-react";
 import { useStudioStore } from "../../stores/studioStore";
 import { useShowStore } from "../../stores/showStore";
 import { formatTime } from "../../lib/formatters";
+import { encode } from "../../lib/dataMessages";
+import { TOPICS } from "../../types";
 
 export function ControlBar() {
+  const room = useRoomContext();
   const isRecording = useStudioStore((s) => s.isRecording);
   const setRecording = useStudioStore((s) => s.setRecording);
   const isPaused = useStudioStore((s) => s.isPaused);
@@ -38,13 +42,32 @@ export function ControlBar() {
 
   const handlePause = () => {
     setPaused(true);
+    // Signal agent to detach audio (stop listening)
+    room.localParticipant.publishData(
+      encode({ action: "pause" }),
+      { reliable: true, topic: TOPICS.CONTROL }
+    );
   };
 
   const handleResume = () => {
     setPaused(false);
+    // Signal agent to re-attach audio (start listening)
+    room.localParticipant.publishData(
+      encode({ action: "resume" }),
+      { reliable: true, topic: TOPICS.CONTROL }
+    );
   };
 
   const handleEndShow = () => {
+    // Signal agent to stop, then disconnect
+    room.localParticipant.publishData(
+      encode({ action: "stop" }),
+      { reliable: true, topic: TOPICS.CONTROL }
+    );
+    // Small delay to let the message send before disconnecting
+    setTimeout(() => {
+      room.disconnect();
+    }, 300);
     setRecording(false);
     setPaused(false);
     setPhase("post-show");

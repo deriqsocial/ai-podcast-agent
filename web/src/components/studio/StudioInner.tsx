@@ -18,7 +18,7 @@ export function StudioInner() {
   const { sendMessage } = useDataChannel();
   const { startRecording, stopRecording, refreshSources } = useAudioRecorder();
   const isRecording = useStudioStore((s) => s.isRecording);
-  const isConnected = useStudioStore((s) => s.isConnected);
+  const agentReady = useStudioStore((s) => s.agentReady);
   const wasRecordingRef = useRef(false);
   const briefingSentRef = useRef(false);
 
@@ -44,9 +44,12 @@ export function StudioInner() {
     return () => clearInterval(interval);
   }, [isRecording, refreshSources]);
 
-  // Send the pre-show briefing packet once when first connected
+  // Send the pre-show briefing packet once when the agent signals it's ready.
+  // We wait for agentReady (set when we receive agent.status) instead of
+  // isConnected, because the frontend connects before the agent joins the room
+  // and data messages sent before the agent joins are lost.
   useEffect(() => {
-    if (!isConnected || briefingSentRef.current) return;
+    if (!agentReady || briefingSentRef.current) return;
     briefingSentRef.current = true;
 
     const { episode, briefingContext, rundown, dynamics, voiceId, modelId, sources } =
@@ -72,7 +75,7 @@ export function StudioInner() {
 
     sendMessage(TOPICS.BRIEFING, briefing);
     console.log("[Studio] Briefing packet sent to agent");
-  }, [isConnected, sendMessage]);
+  }, [agentReady, sendMessage]);
 
   return (
     <div className="flex-1 flex flex-col min-h-0">

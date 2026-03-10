@@ -25,6 +25,7 @@ export function useDataChannel() {
     updateTranscriptEntry,
     setUsage,
     setAgentState,
+    setAgentReady,
     setActiveSegmentId,
   } = useStudioStore();
 
@@ -69,6 +70,7 @@ export function useDataChannel() {
         case TOPICS.STATUS: {
           const status = decode<AgentStatusPayload>(payload);
           setAgentState(status.state);
+          setAgentReady(true); // Agent has communicated — it's in the room
           break;
         }
         case TOPICS.SEGMENT: {
@@ -83,7 +85,7 @@ export function useDataChannel() {
     return () => {
       room.off(RoomEvent.DataReceived, handleData);
     };
-  }, [room, addTranscriptEntry, updateTranscriptEntry, setUsage, setAgentState, setActiveSegmentId]);
+  }, [room, addTranscriptEntry, updateTranscriptEntry, setUsage, setAgentState, setAgentReady, setActiveSegmentId]);
 
   return { sendMessage };
 }

@@ -29,6 +29,8 @@ interface StudioState {
   // ── Agent status ──
   agentState: "idle" | "listening" | "thinking" | "speaking";
   setAgentState: (s: "idle" | "listening" | "thinking" | "speaking") => void;
+  agentReady: boolean;
+  setAgentReady: (v: boolean) => void;
 
   // ── Active segment ──
   activeSegmentId: string | null;
@@ -101,6 +103,8 @@ export const useStudioStore = create<StudioState>()((set) => ({
 
   agentState: "idle",
   setAgentState: (s) => set({ agentState: s }),
+  agentReady: false,
+  setAgentReady: (v) => set({ agentReady: v }),
 
   activeSegmentId: null,
   setActiveSegmentId: (id) => set({ activeSegmentId: id }),
@@ -134,6 +138,7 @@ export const useStudioStore = create<StudioState>()((set) => ({
       transcript: [],
       usage: { ...DEFAULT_USAGE },
       agentState: "idle",
+      agentReady: false,
       activeSegmentId: null,
       whisperHistory: [],
       contextHistory: [],

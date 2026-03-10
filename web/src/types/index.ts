@@ -114,6 +114,7 @@ export const TOPICS = {
   RUNDOWN: "studio.rundown",
   DYNAMICS: "studio.dynamics",
   BRIEFING: "studio.briefing",
+  CONTROL: "studio.control",
   // Agent → Frontend
   TRANSCRIPT: "agent.transcript",
   USAGE: "agent.usage",
