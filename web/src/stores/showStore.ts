@@ -5,6 +5,7 @@ import type {
   EpisodeMeta,
   RundownSegment,
   DynamicsPayload,
+  PreShowSource,
 } from "../types";
 
 interface ShowState {
@@ -31,9 +32,19 @@ interface ShowState {
   briefingContext: string;
   setBriefingContext: (ctx: string) => void;
 
+  // ── Pre-show sources ──
+  sources: PreShowSource[];
+  addSource: (source: PreShowSource) => void;
+  removeSource: (id: string) => void;
+  clearSources: () => void;
+
   // ── Voice ──
   voiceId: string;
   setVoiceId: (id: string) => void;
+
+  // ── LLM model ──
+  modelId: string;
+  setModelId: (id: string) => void;
 
   // ── Reset ──
   resetShow: () => void;
@@ -82,8 +93,18 @@ export const useShowStore = create<ShowState>()(
       briefingContext: "",
       setBriefingContext: (ctx) => set({ briefingContext: ctx }),
 
+      sources: [],
+      addSource: (source) =>
+        set((s) => ({ sources: [source, ...s.sources] })),
+      removeSource: (id) =>
+        set((s) => ({ sources: s.sources.filter((src) => src.id !== id) })),
+      clearSources: () => set({ sources: [] }),
+
       voiceId: "pFZP5JQG7iQjIQuC4Bku", // Lily default
       setVoiceId: (id) => set({ voiceId: id }),
+
+      modelId: "claude-sonnet-4-6", // default model
+      setModelId: (id) => set({ modelId: id }),
 
       resetShow: () =>
         set({
@@ -92,7 +113,9 @@ export const useShowStore = create<ShowState>()(
           rundown: [],
           dynamics: { ...DEFAULT_DYNAMICS },
           briefingContext: "",
+          sources: [],
           voiceId: "pFZP5JQG7iQjIQuC4Bku",
+          modelId: "claude-sonnet-4-6",
         }),
     }),
     {

@@ -264,7 +264,7 @@ export function SourceUploader({ sendMessage }: Props) {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.txt,.md,.csv,.json,.text,.markdown"
+            accept=".pdf,.docx,.xlsx,.txt,.md,.csv,.json,.text,.markdown"
             onChange={handleFileUpload}
             className="hidden"
             id="source-file"
@@ -294,7 +294,7 @@ export function SourceUploader({ sendMessage }: Props) {
                   Drop a file or click to upload
                 </span>
                 <span className="text-[10px] text-surface-600">
-                  PDF, TXT, MD, CSV, JSON — Claude will interpret it for Nova
+                  PDF, DOCX, XLSX, TXT, MD, CSV, JSON — Claude will interpret it for Nova
                 </span>
               </>
             )}

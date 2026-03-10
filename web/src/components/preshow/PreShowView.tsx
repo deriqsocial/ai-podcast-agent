@@ -3,6 +3,7 @@ import { EpisodeSetup } from "./EpisodeSetup";
 import { RundownBuilder } from "./RundownBuilder";
 import { NovaBriefing } from "./NovaBriefing";
 import { VoiceSelector } from "./VoiceSelector";
+import { ModelSelector } from "./ModelSelector";
 
 export function PreShowView() {
   const setPhase = useShowStore((s) => s.setPhase);
@@ -36,6 +37,10 @@ export function PreShowView() {
 
             <section className="p-5 rounded-xl bg-surface-900 border border-surface-800">
               <VoiceSelector />
+            </section>
+
+            <section className="p-5 rounded-xl bg-surface-900 border border-surface-800">
+              <ModelSelector />
             </section>
           </div>
 

@@ -2,6 +2,9 @@ import { useEffect, useRef } from "react";
 import { useDataChannel } from "../../hooks/useDataChannel";
 import { useAudioRecorder } from "../../hooks/useAudioRecorder";
 import { useStudioStore } from "../../stores/studioStore";
+import { useShowStore } from "../../stores/showStore";
+import { TOPICS } from "../../types";
+import type { BriefingPayload } from "../../types";
 import { ControlBar } from "./ControlBar";
 import { ParticipantPanel } from "./ParticipantPanel";
 import { TranscriptPanel } from "./TranscriptPanel";
@@ -15,7 +18,9 @@ export function StudioInner() {
   const { sendMessage } = useDataChannel();
   const { startRecording, stopRecording, refreshSources } = useAudioRecorder();
   const isRecording = useStudioStore((s) => s.isRecording);
+  const isConnected = useStudioStore((s) => s.isConnected);
   const wasRecordingRef = useRef(false);
+  const briefingSentRef = useRef(false);
 
   // Start/stop audio recording when isRecording changes
   useEffect(() => {
@@ -38,6 +43,36 @@ export function StudioInner() {
     const interval = setInterval(refreshSources, 5000);
     return () => clearInterval(interval);
   }, [isRecording, refreshSources]);
+
+  // Send the pre-show briefing packet once when first connected
+  useEffect(() => {
+    if (!isConnected || briefingSentRef.current) return;
+    briefingSentRef.current = true;
+
+    const { episode, briefingContext, rundown, dynamics, voiceId, modelId, sources } =
+      useShowStore.getState();
+
+    // Combine manual context + processed source texts
+    const sourceTexts = sources.map((s) => s.processedText);
+    const combinedContext = [briefingContext, ...sourceTexts]
+      .filter(Boolean)
+      .join("\n\n---\n\n");
+
+    if (!combinedContext && !episode.title && rundown.length === 0) return;
+
+    const briefing: BriefingPayload = {
+      episode,
+      context: combinedContext,
+      rundown,
+      dynamics,
+      voiceId,
+      modelId,
+      sources: sourceTexts.length > 0 ? sourceTexts : undefined,
+    };
+
+    sendMessage(TOPICS.BRIEFING, briefing);
+    console.log("[Studio] Briefing packet sent to agent");
+  }, [isConnected, sendMessage]);
 
   return (
     <div className="flex-1 flex flex-col min-h-0">

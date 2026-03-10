@@ -2,11 +2,11 @@
 LiveKit Token Server + Source Processing API
 =============================================
 Generates LiveKit JWT tokens and processes source files
-(PDFs, text files, YouTube) for the podcast studio context feed.
+(PDFs, DOCX, XLSX, text files, YouTube) for the podcast studio context feed.
 
 Source processing pipeline:
   1. Extract raw text from uploaded file / YouTube / web URL
-  2. Send raw text to Claude for interpretation into structured
+  2. Send raw text to Claude Haiku 4.5 for interpretation into structured
      podcast-ready talking points, key facts, and discussion angles.
   3. Return both raw text and the LLM-processed summary.
 
@@ -15,15 +15,21 @@ Usage:
 """
 
 import io
+import logging
 import os
 import re
 from typing import Optional
+
+import anthropic
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from livekit.api import AccessToken, VideoGrants
 from pydantic import BaseModel
+
+logger = logging.getLogger("token-server")
+logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 load_dotenv(dotenv_path=".env.local", override=True)
 
@@ -41,6 +47,9 @@ if not ANTHROPIC_API_KEY:
     raise RuntimeError(
         "ANTHROPIC_API_KEY must be set in .env.local for source processing"
     )
+
+# Singleton Anthropic client — reuses HTTP connections across calls
+_anthropic_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 app = FastAPI(title="Podcast Studio API")
 
@@ -88,6 +97,7 @@ async def create_token(req: TokenRequest):
     )
 
     jwt = token.to_jwt()
+    logger.info(f"[TOKEN] Token issued for '{req.identity}' in room '{req.room}'")
     return TokenResponse(token=jwt, livekit_url=LIVEKIT_URL)
 
 
@@ -95,21 +105,29 @@ async def create_token(req: TokenRequest):
 
 PROCESS_SYSTEM_PROMPT = """You are a research assistant preparing source material for an AI podcast co-host named Nova.
 
-Your job is to interpret and distill uploaded documents, transcripts, and web content into a structured briefing that Nova can reference naturally during a live podcast conversation.
+Your job is to interpret and distill uploaded documents, transcripts, spreadsheets, and web content into a structured briefing that Nova can reference naturally during a live podcast conversation.
+
+Adapt your analysis to the source type:
+- Research papers / reports: focus on methodology, findings, and implications
+- News articles: focus on the story, stakeholders, and what it means
+- Transcripts / interviews: focus on key claims, tensions, and quotable moments
+- Spreadsheets / data: focus on trends, outliers, and narrative-worthy numbers
+- General documents: focus on the core message and most interesting details
 
 OUTPUT FORMAT — always use this structure:
 
 ## SOURCE OVERVIEW
-One paragraph summarizing what this source is about.
+One paragraph summarizing what this source is about and why it matters.
 
 ## KEY FACTS & DATA POINTS
 - Bullet each important fact, statistic, date, or claim
 - Include specific numbers, names, and quotes when available
-- Flag anything controversial or surprising
+- Flag anything controversial, surprising, or counterintuitive
 
 ## MAIN ARGUMENTS / THEMES
 - The core ideas or arguments presented
 - Any tensions, debates, or counterpoints raised
+- What is NOT said that might be interesting to raise
 
 ## DISCUSSION ANGLES
 - 2-3 interesting angles Nova could bring up in conversation
@@ -119,25 +137,21 @@ One paragraph summarizing what this source is about.
 ## NOTABLE QUOTES
 - Pull out 2-3 direct quotes that are compelling or quotable on air
 - Attribute each quote to its speaker/author
+- If the source has no direct quotes (e.g. a spreadsheet), skip this section
 
-Keep the briefing concise but rich. Nova needs enough detail to sound informed without needing to read the entire source. Write in a way that's easy to scan during a live show."""
+Keep the briefing concise but rich. Nova needs enough detail to sound informed without needing to read the entire source. Write in a way that is easy to scan during a live show. Use plain text — no markdown links or complex formatting."""
 
 
 async def process_with_claude(raw_text: str, source_label: str) -> str:
     """Send extracted text to Claude for interpretation. Returns structured summary."""
-    import anthropic
-
     # Truncate very long texts to avoid excessive token usage
-    # Claude Haiku handles up to 200k tokens but let's be practical
     max_chars = 80_000
     truncated = raw_text[:max_chars]
     if len(raw_text) > max_chars:
         truncated += f"\n\n[Content truncated at {max_chars:,} characters — original was {len(raw_text):,} characters]"
 
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-
-    message = client.messages.create(
-        model="claude-haiku-3-5-20241022",
+    message = _anthropic_client.messages.create(
+        model="claude-haiku-4-5-20251001",
         max_tokens=2000,
         system=PROCESS_SYSTEM_PROMPT,
         messages=[
@@ -148,8 +162,22 @@ async def process_with_claude(raw_text: str, source_label: str) -> str:
         ],
     )
 
-    # Extract text from response
     return message.content[0].text
+
+
+def _fallback_summary(raw_text: str, source_label: str) -> str:
+    """Generate a minimal summary when Claude processing fails.
+    Takes the first ~2000 chars so Nova gets something useful, not a raw dump."""
+    preview = raw_text[:2000].strip()
+    if len(raw_text) > 2000:
+        preview += "..."
+    return (
+        f"## SOURCE OVERVIEW\n"
+        f"[Auto-generated preview — Claude processing was unavailable]\n\n"
+        f"Source: {source_label}\n"
+        f"Total length: {len(raw_text):,} characters\n\n"
+        f"## CONTENT PREVIEW\n{preview}"
+    )
 
 
 # ── Source extraction endpoints ─────────────────────────────────
@@ -202,26 +230,94 @@ async def extract_file(file: UploadFile = File(...)):
         except Exception as e:
             raise HTTPException(status_code=422, detail=f"Failed to read JSON: {e}")
 
+    elif filename.lower().endswith(".docx"):
+        try:
+            from docx import Document
+
+            doc = Document(io.BytesIO(content))
+            paragraphs = []
+            for para in doc.paragraphs:
+                text = para.text.strip()
+                if text:
+                    paragraphs.append(text)
+            # Also extract text from tables
+            for table in doc.tables:
+                for row in table.rows:
+                    row_text = " | ".join(
+                        cell.text.strip() for cell in row.cells if cell.text.strip()
+                    )
+                    if row_text:
+                        paragraphs.append(row_text)
+            extracted = "\n\n".join(paragraphs)
+            if not extracted.strip():
+                raise HTTPException(
+                    status_code=422,
+                    detail="DOCX file appears to have no extractable text content.",
+                )
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Failed to parse DOCX: {e}")
+
+    elif filename.lower().endswith(".xlsx"):
+        try:
+            from openpyxl import load_workbook
+
+            wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+            sheets_text = []
+            for sheet_name in wb.sheetnames:
+                ws = wb[sheet_name]
+                rows = []
+                for row in ws.iter_rows(values_only=True):
+                    row_vals = [
+                        str(cell) if cell is not None else "" for cell in row
+                    ]
+                    if any(v.strip() for v in row_vals):
+                        rows.append(" | ".join(row_vals))
+                if rows:
+                    sheets_text.append(f"### Sheet: {sheet_name}\n" + "\n".join(rows))
+            wb.close()
+            extracted = "\n\n".join(sheets_text)
+            if not extracted.strip():
+                raise HTTPException(
+                    status_code=422,
+                    detail="Spreadsheet appears to be empty.",
+                )
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Failed to parse spreadsheet: {e}")
+
     else:
         try:
             extracted = content.decode("utf-8")
         except UnicodeDecodeError:
             raise HTTPException(
                 status_code=422,
-                detail=f"Unsupported file type: {filename}. Supported: PDF, TXT, MD, CSV, JSON.",
+                detail=f"Unsupported file type: {filename}. Supported: PDF, DOCX, XLSX, TXT, MD, CSV, JSON.",
             )
 
     # Process with Claude
     try:
         summary = await process_with_claude(extracted, f"File: {filename}")
     except Exception as e:
-        # If Claude processing fails, still return raw text
-        summary = None
+        summary = _fallback_summary(extracted, f"File: {filename}")
         print(f"[WARN] Claude processing failed for {filename}: {e}")
+
+    # Determine source type
+    lower = filename.lower()
+    if lower.endswith(".pdf"):
+        source_type = "pdf"
+    elif lower.endswith(".docx"):
+        source_type = "docx"
+    elif lower.endswith(".xlsx"):
+        source_type = "xlsx"
+    else:
+        source_type = "text"
 
     return ExtractResponse(
         text=extracted,
-        source_type="pdf" if filename.lower().endswith(".pdf") else "text",
+        source_type=source_type,
         title=filename,
         char_count=len(extracted),
         summary=summary,
@@ -279,7 +375,7 @@ async def extract_youtube(req: YouTubeRequest):
                 full_text, f"YouTube Video: {video_id}"
             )
         except Exception as e:
-            summary = None
+            summary = _fallback_summary(full_text, f"YouTube Video: {video_id}")
             print(f"[WARN] Claude processing failed for YouTube {video_id}: {e}")
 
         return ExtractResponse(
@@ -355,7 +451,7 @@ async def extract_url(req: URLRequest):
         try:
             summary = await process_with_claude(text, f"Web Article: {req.url}")
         except Exception as e:
-            summary = None
+            summary = _fallback_summary(text, f"Web Article: {req.url}")
             print(f"[WARN] Claude processing failed for URL {req.url}: {e}")
 
         return ExtractResponse(

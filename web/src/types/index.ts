@@ -50,6 +50,19 @@ export interface DynamicsPayload {
   opinionStrength: number; // 1-10
 }
 
+/** Pre-show source collected before going live */
+export interface PreShowSource {
+  id: string;
+  title: string;
+  type: string;
+  charCount: number;
+  timestamp: number;
+  /** Claude-processed summary (or raw text fallback) */
+  processedText: string;
+  preview: string;
+  hasSummary: boolean;
+}
+
 /** Frontend → Agent: pre-show briefing packet */
 export interface BriefingPayload {
   episode: EpisodeMeta;
@@ -57,6 +70,10 @@ export interface BriefingPayload {
   rundown: RundownSegment[];
   dynamics: DynamicsPayload;
   voiceId: string;
+  /** Claude model to use for the agent LLM */
+  modelId: string;
+  /** Processed source texts collected during pre-show */
+  sources?: string[];
 }
 
 /** Agent → Frontend: transcript line */
@@ -115,4 +132,18 @@ export const VOICE_OPTIONS: VoiceOption[] = [
   { id: "pFZP5JQG7iQjIQuC4Bku", name: "Lily", description: "Warm, conversational female" },
   { id: "TX3LPaxmHKxFdv7VOQHJ", name: "Liam", description: "Friendly male" },
   { id: "bIHbv24MWmeRgasZH58o", name: "Will", description: "Neutral male" },
+];
+
+// ── LLM model options ─────────────────────────────────────────────
+export interface ModelOption {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export const MODEL_OPTIONS: ModelOption[] = [
+  { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", description: "Fast, balanced (recommended)" },
+  { id: "claude-sonnet-4-5-20250514", name: "Claude Sonnet 4.5", description: "Previous generation" },
+  { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5", description: "Fastest, lightweight" },
+  { id: "claude-opus-4-6", name: "Claude Opus 4.6", description: "Most capable, slower" },
 ];

@@ -370,12 +370,25 @@ async def send_usage(
 
 
 # ---------------------------------------------------------------------------
+# Safe-task helper — wraps async tasks so exceptions are logged, not lost
+# ---------------------------------------------------------------------------
+def _safe_task(coro, *, name: str = "unnamed"):
+    """Create an asyncio task with error logging.
+
+    Every fire-and-forget coroutine should go through this so that
+    failures surface in the logs instead of vanishing silently.
+    """
+    async def _wrapper():
+        try:
+            return await coro
+        except Exception:
+            logger.exception(f"[TASK FAILED] {name}")
+    return asyncio.create_task(_wrapper())
+
+
+# ---------------------------------------------------------------------------
 # Entrypoint
 # ---------------------------------------------------------------------------
-server = agents.AgentServer()
-
-
-@server.rtc_session()
 async def entrypoint(ctx: agents.JobContext):
     """
     Main entry point. Wires together:
@@ -388,6 +401,10 @@ async def entrypoint(ctx: agents.JobContext):
       - LiveKit multilingual turn detector
       - Data channel handlers for studio integration
     """
+
+    logger.info("=" * 60)
+    logger.info("[BOOT] Entrypoint called — wiring up pipeline")
+    logger.info("=" * 60)
 
     # ── Mutable state for dynamic instruction building ──
     context_items: list[str] = []
@@ -405,8 +422,7 @@ async def entrypoint(ctx: agents.JobContext):
     speaker_id_map: dict[str, str] = {}  # e.g. {"S1": "host-jane", "S2": "guest-bob"}
 
     # ── STT with diarization + multi-speaker adapter ──
-    # Speechmatics diarization labels speakers as S1, S2, etc.
-    # MultiSpeakerAdapter formats output as <S1>text</S1>
+    logger.info("[BOOT] Creating Speechmatics STT with diarization")
     base_stt = speechmatics.STT(
         language="en",
         enable_diarization=True,
@@ -422,9 +438,19 @@ async def entrypoint(ctx: agents.JobContext):
     )
 
     # ── Build the session ──
+    logger.info("[BOOT] Building AgentSession (LLM + TTS + VAD + turn detector)")
+    DEFAULT_MODEL = "claude-sonnet-4-6"
+    ALLOWED_MODELS = {
+        "claude-sonnet-4-6",
+        "claude-sonnet-4-5-20250514",
+        "claude-haiku-4-5-20251001",
+        "claude-opus-4-6",
+    }
+    current_model_id = DEFAULT_MODEL
+
     session = AgentSession(
         stt=multi_speaker_stt,
-        llm=anthropic.LLM(model="claude-sonnet-4-6"),
+        llm=anthropic.LLM(model=DEFAULT_MODEL),
         tts=elevenlabs.TTS(
             model="eleven_turbo_v2_5",
             voice_id="pFZP5JQG7iQjIQuC4Bku",
@@ -434,18 +460,27 @@ async def entrypoint(ctx: agents.JobContext):
     )
 
     agent = PodcastCoHost()
+    logger.info(f"[BOOT] Session: model={DEFAULT_MODEL}, voice=pFZP5JQG7iQjIQuC4Bku, tts=eleven_turbo_v2_5")
 
     # ── Connect to the LiveKit room ──
+    logger.info("[BOOT] Connecting to LiveKit room...")
     await ctx.connect()
     room = ctx.room
+    logger.info(f"[BOOT] Connected to room: {room.name} (sid={room.sid})")
+
+    # Tracks the effective base instructions (upgraded after briefing to include episode info)
+    current_base = BASE_INSTRUCTIONS
 
     # ── Participant tracking ──
     def update_roster():
         """Rebuild the roster and update agent instructions."""
-        agent.instructions = build_dynamic_instructions(
-            BASE_INSTRUCTIONS, context_items, dynamics,
-            rundown, active_segment_id, participant_roster
-        )
+        logger.info(f"[ROSTER] Updating instructions — roster: {list(participant_roster.keys())}")
+        _safe_task(agent.update_instructions(
+            build_dynamic_instructions(
+                current_base, context_items, dynamics,
+                rundown, active_segment_id, participant_roster
+            )
+        ), name="update_roster")
 
     @room.on("participant_connected")
     def on_participant_joined(participant: rtc.RemoteParticipant):
@@ -472,7 +507,7 @@ async def entrypoint(ctx: agents.JobContext):
     # ── Data message handler ──
     @room.on("data_received")
     def on_data_received(data: rtc.DataPacket):
-        nonlocal dynamics, rundown, active_segment_id
+        nonlocal dynamics, rundown, active_segment_id, current_base, current_model_id
 
         topic = data.topic
         if not topic:
@@ -481,71 +516,86 @@ async def entrypoint(ctx: agents.JobContext):
         try:
             payload = json.loads(data.data.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
-            logger.warning(f"Invalid data message on topic {topic}")
+            logger.warning(f"[DATA] Invalid JSON on topic {topic}")
             return
 
+        logger.info(f"[DATA] Received topic={topic}")
+
         if topic == TOPIC_WHISPER:
-            # Producer whisper — inject as a reply instruction
             whisper_text = payload.get("text", "")
             if whisper_text:
-                logger.info(f"Whisper received: {whisper_text[:50]}...")
+                logger.info(f"[DATA:WHISPER] text={whisper_text[:80]}...")
                 session.generate_reply(
                     instructions=f"The producer is whispering to you privately "
                     f"(the audience and guests cannot hear this): {whisper_text}\n"
                     f"Respond naturally without revealing you received a whisper."
                 )
+                logger.info("[DATA:WHISPER] generate_reply() dispatched")
 
         elif topic == TOPIC_CONTEXT:
-            # Context injection
             text = payload.get("text", "")
             label = payload.get("label", "")
             if text:
                 entry = f"[{label}] {text}" if label else text
                 context_items.append(entry)
-                agent.instructions = build_dynamic_instructions(
-                    BASE_INSTRUCTIONS, context_items, dynamics,
-                    rundown, active_segment_id, participant_roster
-                )
-                logger.info(f"Context added: {entry[:50]}...")
+                _safe_task(agent.update_instructions(
+                    build_dynamic_instructions(
+                        current_base, context_items, dynamics,
+                        rundown, active_segment_id, participant_roster
+                    )
+                ), name="context_update_instructions")
+                logger.info(f"[DATA:CONTEXT] added: {entry[:80]}...")
 
         elif topic == TOPIC_DYNAMICS:
-            # Dynamics update (energy, verbosity, opinion strength)
             dynamics = payload
-            agent.instructions = build_dynamic_instructions(
-                BASE_INSTRUCTIONS, context_items, dynamics,
-                rundown, active_segment_id, participant_roster
-            )
-            logger.info(f"Dynamics updated: {dynamics}")
+            _safe_task(agent.update_instructions(
+                build_dynamic_instructions(
+                    current_base, context_items, dynamics,
+                    rundown, active_segment_id, participant_roster
+                )
+            ), name="dynamics_update_instructions")
+            logger.info(f"[DATA:DYNAMICS] energy={dynamics.get('energy')}, verbosity={dynamics.get('verbosity')}, opinion={dynamics.get('opinionStrength')}")
 
         elif topic == TOPIC_RUNDOWN:
-            # Rundown update
             rundown = payload.get("segments", [])
             active_segment_id = payload.get("activeSegmentId")
-            agent.instructions = build_dynamic_instructions(
-                BASE_INSTRUCTIONS, context_items, dynamics,
-                rundown, active_segment_id, participant_roster
-            )
-            logger.info(
-                f"Rundown updated: {len(rundown)} segments, "
-                f"active={active_segment_id}"
-            )
+            _safe_task(agent.update_instructions(
+                build_dynamic_instructions(
+                    current_base, context_items, dynamics,
+                    rundown, active_segment_id, participant_roster
+                )
+            ), name="rundown_update_instructions")
+            logger.info(f"[DATA:RUNDOWN] {len(rundown)} segments, active={active_segment_id}")
 
         elif topic == TOPIC_BRIEFING:
-            # Pre-show briefing — full context injection
             briefing_context = payload.get("context", "")
             ep = payload.get("episode", {})
             briefing_rundown = payload.get("rundown", [])
             briefing_dynamics = payload.get("dynamics")
+            requested_model = payload.get("modelId", "")
+            logger.info(f"[DATA:BRIEFING] episode={ep.get('title', '?')}, model={requested_model or 'default'}")
 
             if briefing_context:
                 context_items.clear()
                 context_items.append(briefing_context)
+                logger.info(f"[DATA:BRIEFING] context loaded ({len(briefing_context)} chars)")
 
             if briefing_rundown:
                 rundown = briefing_rundown
+                logger.info(f"[DATA:BRIEFING] rundown loaded ({len(briefing_rundown)} segments)")
 
             if briefing_dynamics:
                 dynamics = briefing_dynamics
+                logger.info(f"[DATA:BRIEFING] dynamics loaded")
+
+            # Swap LLM model if requested and allowed
+            if requested_model and requested_model in ALLOWED_MODELS:
+                if requested_model != current_model_id:
+                    session.llm = anthropic.LLM(model=requested_model)
+                    current_model_id = requested_model
+                    logger.info(f"[DATA:BRIEFING] LLM model switched → {current_model_id}")
+            elif requested_model:
+                logger.warning(f"[DATA:BRIEFING] Model '{requested_model}' not in whitelist, keeping {current_model_id}")
 
             # Build enhanced instructions with episode info
             parts = [BASE_INSTRUCTIONS.strip()]
@@ -558,12 +608,14 @@ async def entrypoint(ctx: agents.JobContext):
                     f"GUESTS: {', '.join(ep['guests'])}"
                 )
 
-            enhanced_base = "\n".join(parts)
-            agent.instructions = build_dynamic_instructions(
-                enhanced_base, context_items, dynamics,
-                rundown, active_segment_id, participant_roster
-            )
-            logger.info("Briefing packet applied")
+            current_base = "\n".join(parts)
+            _safe_task(agent.update_instructions(
+                build_dynamic_instructions(
+                    current_base, context_items, dynamics,
+                    rundown, active_segment_id, participant_roster
+                )
+            ), name="briefing_update_instructions")
+            logger.info("[DATA:BRIEFING] ✓ Briefing packet applied")
 
     # ── STT event forwarding (transcript with speaker labels) ──
     @session.on("user_input_transcribed")
@@ -572,6 +624,8 @@ async def entrypoint(ctx: agents.JobContext):
         is_final = getattr(event, "is_final", True)
         if not text or not is_final:
             return
+
+        logger.debug(f"[STT] Raw transcript: {text[:120]}")
 
         # Parse speaker tag from MultiSpeakerAdapter output
         speaker_id, clean_text = parse_speaker_text(text)
@@ -591,7 +645,7 @@ async def entrypoint(ctx: agents.JobContext):
                         speaker_id_map[speaker_id] = identity
                         speaker_name = name
                         logger.info(
-                            f"Mapped speaker {speaker_id} -> "
+                            f"[STT] Mapped speaker {speaker_id} -> "
                             f"{name} ({identity})"
                         )
                         break
@@ -600,10 +654,12 @@ async def entrypoint(ctx: agents.JobContext):
         else:
             speaker_name = "Guest"
 
-        ctx.create_task(
+        logger.info(f"[STT] {speaker_name}: {clean_text[:80]}")
+        _safe_task(
             send_transcript(
                 room, speaker_name, clean_text, True, show_start_time
-            )
+            ),
+            name="send_user_transcript",
         )
 
     # ── Agent speech forwarding ──
@@ -611,8 +667,10 @@ async def entrypoint(ctx: agents.JobContext):
     def on_agent_speech(event):
         text = getattr(event, "text", "") or getattr(event, "content", "")
         if text:
-            ctx.create_task(
-                send_transcript(room, "Nova", text, True, show_start_time)
+            logger.info(f"[SPEECH] Nova said: {text[:80]}")
+            _safe_task(
+                send_transcript(room, "Nova", text, True, show_start_time),
+                name="send_agent_transcript",
             )
 
     # ── LLM usage tracking ──
@@ -625,43 +683,78 @@ async def entrypoint(ctx: agents.JobContext):
             out = getattr(metrics, "output_tokens", 0) or getattr(metrics, "completion_tokens", 0)
             cumulative_input_tokens += inp
             cumulative_output_tokens += out
-            ctx.create_task(
+            logger.info(f"[LLM] Usage: +{inp} in / +{out} out (cumulative: {cumulative_input_tokens} in / {cumulative_output_tokens} out)")
+            _safe_task(
                 send_usage(
                     room,
                     cumulative_input_tokens,
                     cumulative_output_tokens,
-                    "claude-sonnet-4-6",
-                )
+                    current_model_id,
+                ),
+                name="send_usage",
             )
+        else:
+            logger.debug("[LLM] Response finished but no usage metrics found")
+
+    # ── Pipeline event handlers (visibility into speaking / errors) ──
+    @session.on("agent_started_speaking")
+    def on_speaking_start(event):
+        logger.info("[PIPELINE] Agent started speaking")
+
+    @session.on("agent_stopped_speaking")
+    def on_speaking_stop(event):
+        logger.info("[PIPELINE] Agent stopped speaking")
+
+    @session.on("agent_speech_interrupted")
+    def on_speech_interrupted(event):
+        logger.warning("[PIPELINE] Agent speech interrupted by user")
+
+    @session.on("generation_failed")
+    def on_generation_failed(event):
+        error = getattr(event, "error", None) or getattr(event, "message", "unknown")
+        logger.error(f"[PIPELINE] Generation FAILED: {error}")
+
+    @session.on("close")
+    def on_session_close(event=None):
+        logger.info("[PIPELINE] Session closed")
 
     # ── Start the session ──
     # Use RoomOptions with audio_input=False to disable single-participant
     # default. We provide our own MultiParticipantAudioInput instead.
     # close_on_disconnect=False keeps the agent alive when any participant leaves.
-    await session.start(
-        room=room,
-        agent=agent,
-        room_options=RoomOptions(
-            audio_input=False,
-            close_on_disconnect=False,
-        ),
-    )
+    logger.info("[BOOT] Starting session...")
+    try:
+        await session.start(
+            room=room,
+            agent=agent,
+            room_options=RoomOptions(
+                audio_input=False,
+                close_on_disconnect=False,
+            ),
+        )
+        logger.info("[BOOT] ✓ session.start() completed")
+    except Exception:
+        logger.exception("[BOOT] ✗ session.start() FAILED")
+        raise
 
     # Attach our multi-participant audio input to the session
     session.input.audio = multi_audio
+    logger.info("[BOOT] ✓ Multi-participant audio input attached")
 
     # Send initial status
     await send_status(room, "idle", "Nova is ready")
     logger.info(
-        f"Agent started with multi-participant audio. "
+        f"[BOOT] ✓ Agent fully started. "
         f"Participants in room: {list(participant_roster.keys())}"
     )
+    logger.info("=" * 60)
+    logger.info("[BOOT] Pipeline ready — listening for audio + data messages")
+    logger.info("=" * 60)
 
 
 if __name__ == "__main__":
     agents.cli.run_app(
         agents.WorkerOptions(
             entrypoint_fnc=entrypoint,
-            agent_name="podcast-cohost",
         )
     )
