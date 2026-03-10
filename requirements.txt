@@ -1,0 +1,17 @@
+# LiveKit Agents SDK with plugins
+livekit-agents[anthropic,elevenlabs,speechmatics,silero,turn-detector]~=1.4
+
+# LiveKit server SDK (token generation)
+livekit-api>=0.7.0
+
+# Token server
+fastapi>=0.115.0
+uvicorn>=0.34.0
+
+# Source processing
+PyPDF2>=3.0.0
+youtube-transcript-api>=1.0.0
+anthropic>=0.40.0
+
+# Environment variable management
+python-dotenv>=1.0.0

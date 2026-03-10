@@ -1,0 +1,30 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "podcast-console",
+      "runtimeExecutable": "/Users/deriqsxlawdbot/Desktop/CLAUDE/ai-podcast-agent/files/venv/bin/python",
+      "runtimeArgs": ["podcast_agent.py", "console"],
+      "port": 8081
+    },
+    {
+      "name": "podcast-dev",
+      "runtimeExecutable": "/Users/deriqsxlawdbot/Desktop/CLAUDE/ai-podcast-agent/files/venv/bin/python",
+      "runtimeArgs": ["podcast_agent.py", "dev"],
+      "port": 8080
+    },
+    {
+      "name": "token-server",
+      "runtimeExecutable": "/Users/deriqsxlawdbot/Desktop/CLAUDE/ai-podcast-agent/files/venv/bin/python",
+      "runtimeArgs": ["token_server.py"],
+      "port": 8090
+    },
+    {
+      "name": "web-studio",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev"],
+      "cwd": "/Users/deriqsxlawdbot/Desktop/CLAUDE/ai-podcast-agent/files/web",
+      "port": 5173
+    }
+  ]
+}

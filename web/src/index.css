@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+/* ── Dark Studio Theme ──────────────────────────────────── */
+@theme {
+  --color-surface-950: #09090b;
+  --color-surface-900: #18181b;
+  --color-surface-800: #27272a;
+  --color-surface-700: #3f3f46;
+  --color-surface-600: #52525b;
+  --color-surface-500: #71717a;
+  --color-surface-400: #a1a1aa;
+  --color-surface-300: #d4d4d8;
+
+  --color-accent: #10b981;
+  --color-accent-hover: #34d399;
+  --color-accent-dim: #065f46;
+
+  --color-danger: #ef4444;
+  --color-danger-hover: #f87171;
+
+  --color-warning: #f59e0b;
+  --color-info: #3b82f6;
+}
+
+/* ── Base styles ────────────────────────────────────────── */
+body {
+  @apply bg-surface-950 text-surface-300 antialiased;
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  margin: 0;
+}
+
+#root {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Scrollbar (dark, thin) ─────────────────────────────── */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #3f3f46;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}
+
+/* ── Pulsing record indicator ───────────────────────────── */
+@keyframes pulse-record {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+.animate-pulse-record {
+  animation: pulse-record 1.5s ease-in-out infinite;
+}
+
+/* ── Speaking ring glow ─────────────────────────────────── */
+@keyframes speak-glow {
+  0%, 100% { box-shadow: 0 0 0 2px #10b981; }
+  50% { box-shadow: 0 0 8px 4px rgba(16, 185, 129, 0.4); }
+}
+.animate-speaking {
+  animation: speak-glow 1s ease-in-out infinite;
+}
